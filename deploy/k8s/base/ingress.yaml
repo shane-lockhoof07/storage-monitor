@@ -1,0 +1,20 @@
+# Only the page's port. Ingest (8081) is not routed, so it cannot be reached
+# from outside the cluster whatever the path.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: storage-monitor
+  namespace: storage-monitor
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: storage.example.com
+      http:
+        paths:
+          - path: /storage
+            pathType: Prefix
+            backend:
+              service: { name: storage-monitor, port: { name: http } }

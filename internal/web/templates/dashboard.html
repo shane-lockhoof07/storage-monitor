@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en" data-overall="{{ .Overall }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ if or (eq .Overall.String "warn") (eq .Overall.String "critical") }}[{{ .OverallText }}] {{ end }}Storage Monitor</title>
+<link rel="stylesheet" href="{{ .Prefix }}/static/style.css">
+<link rel="icon" type="image/svg+xml" href="{{ .Prefix }}/static/favicon.svg">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>
+        <strong>Storage Monitor</strong>
+        <span class="brand-host">{{ with .Hostname }}{{ . }}{{ end }}</span>
+      </span>
+    </div>
+    <div class="topbar-meta">
+      {{ if .Generated }}<span title="When the host collector gathered this">{{ .Generated }} · {{ .AgeText }}</span>{{ end }}
+      <button type="button" id="refresh" class="btn">Refresh</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  {{ if .Demo }}
+  <section class="notice demo">
+    <strong>Demo:</strong> made-up data, no real host. Scenario:
+    {{ range .Scenarios }}{{ if eq . $.Scenario }}<strong>{{ . }}</strong>{{ else }}<a href="?scenario={{ . }}">{{ . }}</a>{{ end }} {{ end }}
+  </section>
+  {{ end }}
+
+  {{ if .LoadError }}
+  <section class="banner banner-critical">
+    <h1>Status unavailable</h1>
+    <p>There is no report from the host collector, so nothing can be shown. After a restart, the first report
+       arrives within 30 seconds.</p>
+    <pre class="err">{{ .LoadError }}</pre>
+    <p class="hint">Check the collector: <code>systemctl status storage-monitor-collect</code></p>
+  </section>
+  {{ else }}
+
+  <section class="banner banner-{{ .Overall }}">
+    <h1>{{ .OverallText }}</h1>
+    {{ if .Stale }}
+      <p>The last successful collection was <strong>{{ .AgeText }}</strong>. The collector runs every 5 minutes,
+         so this data may no longer reflect reality. Everything below is historical until it updates.</p>
+      <p class="hint">Check the collector: <code>systemctl status storage-monitor-collect</code></p>
+    {{ else }}
+      <p>{{ .RAID.Headline }} · {{ .RAID.Detail }}</p>
+    {{ end }}
+  </section>
+
+  {{ if .SchemaWarn }}
+  <section class="notice">
+    The collector wrote an unexpected schema version. Some fields may be missing or misread —
+    redeploy the app and collector together.
+  </section>
+  {{ end }}
+
+  {{ if .Errors }}
+  <section class="notice">
+    <strong>Collector reported problems:</strong>
+    <ul>{{ range .Errors }}<li>{{ . }}</li>{{ end }}</ul>
+  </section>
+  {{ end }}
+
+  <!-- ================= RAID ================= -->
+  <section class="card card-{{ .RAID.Severity }}">
+    <div class="card-head">
+      <h2>{{ .RAID.Title }}{{ with .RAID.Device }} <span class="mono dim">{{ . }}</span>{{ end }}</h2>
+      <span class="pill pill-{{ .RAID.Severity }}">{{ .RAID.Headline }}</span>
+    </div>
+
+    {{ if .RAID.Present }}
+    <div class="card-body">
+
+      {{ if .RAID.Syncing }}
+      <div class="sync">
+        <div class="sync-head">
+          <span>{{ .RAID.SyncLabel }}</span>
+          <span class="mono">{{ printf "%.1f%%" .RAID.SyncPercent }}</span>
+        </div>
+        <div class="bar"><div class="bar-fill bar-sync" style="width:{{ clamp .RAID.SyncPercent }}%"></div></div>
+        <div class="sync-meta">
+          {{ with .RAID.SyncETA }}<span>~{{ . }} remaining</span>{{ end }}
+          {{ with .RAID.SyncSpeed }}<span>{{ . }}</span>{{ end }}
+        </div>
+        <p class="sync-warning">Not protected against drive failure until this completes.</p>
+      </div>
+      {{ end }}
+
+      <dl class="facts">
+        <div><dt>State</dt><dd class="mono">{{ .RAID.State }}</dd></div>
+        <div>
+          <dt>Redundancy</dt>
+          <dd>{{ if .RAID.Protected }}<span class="ok-text">Survives one drive failure</span>
+              {{ else }}<span class="warn-text">Not currently redundant</span>{{ end }}</dd>
+        </div>
+        <div>
+          <dt>Mismatch count</dt>
+          <dd class="mono {{ if .RAID.MismatchWarn }}bad-text{{ end }}">
+            {{ .RAID.MismatchCnt }}{{ if .RAID.MismatchWarn }} — investigate{{ end }}
+          </dd>
+        </div>
+      </dl>
+
+      <table class="tbl">
+        <thead><tr><th>Device</th><th>Serial</th><th>State</th></tr></thead>
+        <tbody>
+        {{ range .RAID.Members }}
+          <tr class="{{ if not .Healthy }}row-bad{{ end }}">
+            <td class="mono">{{ .Device }}</td>
+            <td class="mono">{{ .Serial }}</td>
+            <td>{{ if .Healthy }}<span class="dot dot-ok"></span>{{ else }}<span class="dot dot-bad"></span>{{ end }}{{ .State }}</td>
+          </tr>
+        {{ end }}
+        </tbody>
+      </table>
+    </div>
+    {{ else }}
+    <div class="card-body"><p class="bad-text">{{ .RAID.Detail }}</p>
+      {{ with .RAID.Error }}<pre class="err">{{ . }}</pre>{{ end }}
+    </div>
+    {{ end }}
+  </section>
+
+  <!-- ================= CAPACITY ================= -->
+  <section class="card">
+    <div class="card-head"><h2>Capacity</h2></div>
+    <div class="card-body">
+      <div class="mounts">
+      {{ range .Mounts }}
+        <div class="mount {{ if .Mirrored }}mount-protected{{ else if eq .Mount "/" }}mount-system{{ else }}mount-unprotected{{ end }}">
+          <div class="mount-head">
+            <div>
+              <span class="mount-label">{{ .Label }}</span>
+              <span class="mono dim">{{ .Mount }}</span>
+            </div>
+            <span class="tag {{ if .Mirrored }}tag-protected{{ else if eq .Mount "/" }}tag-system{{ else }}tag-unprotected{{ end }}">
+              {{ if .Mirrored }}&#9679;&#9679; {{ end }}{{ .Protection }}
+            </span>
+          </div>
+
+          {{ if .Error }}
+            <p class="bad-text">{{ .Error }}</p>
+          {{ else }}
+            <div class="bar"><div class="bar-fill {{ .BarClass }}" style="width:{{ clamp .Percent }}%"></div></div>
+            <div class="mount-meta">
+              <span><strong>{{ .Used }}</strong> of {{ .Total }} used ({{ .PercentText }})</span>
+              <span class="dim">{{ .Available }} free</span>
+            </div>
+            {{ if .HasTrash }}
+              <div class="trash-note">{{ .Trash }} held in trash — empty it to reclaim this space</div>
+            {{ end }}
+          {{ end }}
+        </div>
+      {{ end }}
+      </div>
+
+      <p class="legend">
+        <span class="tag tag-protected">&#9679;&#9679; Mirrored</span> survives a single drive failure.
+        <span class="tag tag-unprotected">No redundancy</span> means a drive failure destroys this data permanently —
+        there is no backup. Keep irreplaceable files on a mirrored mount.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= DRIVES ================= -->
+  <section class="card">
+    <div class="card-head"><h2>Drives</h2></div>
+    <div class="card-body drives">
+    {{ range .Drives }}
+      <article class="drive drive-{{ .Severity }}">
+        <div class="drive-head">
+          <div>
+            <span class="drive-dev mono">{{ .Device }}</span>
+            <span class="role">{{ .Role }}</span>
+          </div>
+          <span class="pill pill-{{ .Severity }}">{{ .HealthText }}</span>
+        </div>
+
+        <div class="drive-model">{{ .Model }} <span class="mono dim">{{ .Serial }}</span></div>
+
+        {{ with .Note }}<p class="note-line">{{ . }}</p>{{ end }}
+        {{ with .Error }}<pre class="err">{{ . }}</pre>{{ end }}
+
+        <dl class="facts facts-tight">
+          <div><dt>Power on</dt><dd>{{ .PowerOn }}</dd></div>
+          <div><dt>Capacity</dt><dd>{{ .Capacity }}</dd></div>
+          <div>
+            <dt>Temp</dt>
+            <dd class="{{ if .TempWarn }}warn-text{{ end }}">{{ .TempC }}
+              {{ if ne .TempMaxC "—" }}<span class="dim">({{ .TempMinC }}–{{ .TempMaxC }} lifetime)</span>{{ end }}</dd>
+          </div>
+          <div><dt>Link</dt>
+            <dd class="{{ if not .LinkOK }}dim{{ end }}">{{ .LinkText }}</dd></div>
+        </dl>
+
+        {{ if .Predictors }}
+        <div class="attrs">
+          <div class="attrs-title">Failure predictors</div>
+          <div class="attr-row">
+          {{ range .Predictors }}
+            <span class="attr {{ if .Bad }}attr-bad{{ else }}attr-ok{{ end }}">
+              <span class="attr-name">{{ .Label }}</span>
+              <span class="attr-val mono">{{ .Raw }}</span>
+            </span>
+          {{ end }}
+          </div>
+        </div>
+        {{ end }}
+
+        {{ with .CRC }}
+        <div class="attrs">
+          <div class="attr-row">
+            <span class="attr {{ if .Bad }}attr-warn{{ else }}attr-ok{{ end }}">
+              <span class="attr-name">{{ .Label }}</span>
+              <span class="attr-val mono">{{ .Raw }}</span>
+            </span>
+            {{ if .Bad }}<span class="attr-hint">Indicates a cable or USB bridge issue, not a failing disk.</span>{{ end }}
+          </div>
+        </div>
+        {{ end }}
+
+        <div class="selftest dim">{{ .SelfTest }}</div>
+      </article>
+    {{ end }}
+    </div>
+  </section>
+
+  <!-- ================= SYSTEM ================= -->
+  <section class="card">
+    <div class="card-head"><h2>System</h2></div>
+    <div class="card-body">
+      <dl class="facts">
+        <div><dt>SoC temperature</dt>
+          <dd class="{{ if ne .System.SoCSeverity.String "ok" }}warn-text{{ end }}">{{ .System.SoCTemp }}</dd></div>
+        <div><dt>Throttling</dt>
+          <dd class="{{ if ne .System.ThrottleSev.String "ok" }}warn-text{{ end }}">{{ .System.Throttled }}</dd></div>
+        <div><dt>USB resets</dt>
+          <dd class="{{ if ne .System.USBSeverity.String "ok" }}warn-text{{ end }}">{{ .System.USBEvents }}</dd></div>
+        <div><dt>Uptime</dt><dd>{{ .System.Uptime }}</dd></div>
+        <div><dt>Load</dt><dd class="mono">{{ .System.LoadAvg }}</dd></div>
+        <div><dt>Memory</dt><dd>{{ .System.Memory }}</dd></div>
+      </dl>
+      {{ if .System.ThrottleFlags }}
+      <p class="warn-text">Throttle flags: {{ range .System.ThrottleFlags }}<code>{{ . }}</code> {{ end }}</p>
+      {{ end }}
+      {{ with .System.JournalNote }}<p class="hint">{{ . }}</p>{{ end }}
+    </div>
+  </section>
+
+  {{ end }}
+
+  <footer class="foot">
+    Read-only view. Alerting is handled by <code>mdadm</code> and the weekly health report.
+  </footer>
+</main>
+
+<script src="{{ .Prefix }}/static/app.js"></script>
+</body>
+</html>

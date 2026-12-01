@@ -1,0 +1,68 @@
+# The dashboard. Stateless: it keeps the collector's latest report in memory.
+#
+# Two ports. "http" (8080) is the page, behind the ingress. "ingest" (8081)
+# takes the host collector's report and is never routed by the ingress; the
+# collector posts to this Service's ClusterIP. Pin the IP in an overlay
+# (spec.clusterIP) so the collector's STORAGE_MONITOR_URL never changes.
+apiVersion: v1
+kind: Service
+metadata:
+  name: storage-monitor
+  namespace: storage-monitor
+spec:
+  type: ClusterIP
+  selector: { app: storage-monitor }
+  ports:
+    - { name: http, port: 80, targetPort: 8080 }
+    - { name: ingest, port: 8081, targetPort: 8081 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-monitor
+  namespace: storage-monitor
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: storage-monitor }
+  template:
+    metadata:
+      labels: { app: storage-monitor }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: storage-monitor
+          image: localhost:32000/storage-monitor:latest
+          imagePullPolicy: Always
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: ingest, containerPort: 8081 }
+          env:
+            # Served under /storage on a shared hostname; routes and asset
+            # URLs carry the prefix, so the ingress needs no rewriting.
+            - { name: BASE_PATH, value: /storage }
+            - name: INGEST_TOKEN
+              valueFrom:
+                secretKeyRef: { name: storage-monitor-secrets, key: ingest-token }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          # /healthz only says the server answers. A degraded array is
+          # something to display, never a reason to restart the pod.
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          resources:
+            requests: { memory: 16Mi, cpu: 10m }
+            limits: { memory: 64Mi, cpu: 200m }

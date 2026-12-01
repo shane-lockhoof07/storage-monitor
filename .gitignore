@@ -1,0 +1,10 @@
+# Build output
+/storage-monitor
+/out/
+*.exe
+*.test
+*.out
+__pycache__/
+*.pyc
+# Captured collector documents
+status.json

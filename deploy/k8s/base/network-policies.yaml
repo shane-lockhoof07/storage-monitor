@@ -1,0 +1,36 @@
+# Deny everything, then allow exactly what the dashboard needs:
+#
+#   browser -> ingress -> storage-monitor:8080            (the page)
+#   host collector (on the node) -> storage-monitor:8081  (ingest)
+#
+# The pod makes no outbound connections at all, not even DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: storage-monitor
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# The page is open to whatever can reach the pod (the ingress controller and
+# the kubelet's probes). Ingest is admitted only from the node: traffic from a
+# node to a pod arrives from the node's address on the pod network, and
+# 10.42.0.1 is the k3s default for the first node. Set your own in an overlay
+# if it differs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: storage-monitor
+  namespace: storage-monitor
+spec:
+  podSelector:
+    matchLabels: { app: storage-monitor }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+    - from:
+        - ipBlock: { cidr: 10.42.0.1/32 }
+      ports:
+        - { protocol: TCP, port: 8081 }

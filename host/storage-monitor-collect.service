@@ -1,0 +1,36 @@
+[Unit]
+Description=storage-monitor host collector (pushes RAID, SMART and capacity to the API)
+Documentation=https://github.com/shane-lockhoof07/storage-monitor
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/storage-monitor/collector.env
+ExecStart=/usr/bin/python3 -I /usr/local/lib/storage-monitor/storage-monitor-collect.py
+Restart=always
+RestartSec=10
+
+# Root, because smartctl needs raw disk access and mdadm --detail needs the
+# array device. Everything else is locked down: it writes nothing anywhere.
+User=root
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=128M
+CPUQuota=25%
+# Stay out of the way of real disk work.
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=multi-user.target

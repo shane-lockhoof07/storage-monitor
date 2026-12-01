@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: storage-monitor
+  labels:
+    kubernetes.io/metadata.name: storage-monitor
+    # Pod Security "restricted": no root, no privilege escalation, no extra
+    # capabilities, no host access of any kind. The pod meets it because host
+    # facts arrive from the host collector instead of through mounts.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

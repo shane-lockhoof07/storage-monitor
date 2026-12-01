@@ -1,0 +1,16 @@
+# Try the dashboard locally with made-up data:
+#   docker compose up --build      then open http://localhost:8080/
+#
+# For real data from this machine, drop DEMO, set INGEST_TOKEN (32+ chars),
+# publish 8081 too, and run the host collector against
+# http://localhost:8081/api/ingest (see README).
+services:
+  storage-monitor:
+    build: .
+    environment:
+      DEMO: "1"
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
