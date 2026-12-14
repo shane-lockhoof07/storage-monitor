@@ -9,8 +9,29 @@ import (
 	"testing"
 	"time"
 
+	"storage-monitor/internal/release"
 	"storage-monitor/internal/status"
 )
+
+func TestNewRelease(t *testing.T) {
+	app, err := NewServer(DemoSource(), quiet, "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := release.Notice{Version: "v1.0.0", Notes: "https://github.com/x/y/releases"}
+	app.Release = func() release.Notice { return n }
+	h := app.Routes()
+	if b := get(h, "/").Body.String(); !strings.Contains(b, ">v1.0.0</a>") || strings.Contains(b, "is available") {
+		t.Error("up to date: wants the version and no notice")
+	}
+	n.Latest, n.Command = "v1.1.0", "update.sh --version v1.1.0"
+	if b := get(h, "/").Body.String(); !strings.Contains(b, "v1.1.0 is available") || !strings.Contains(b, n.Command) {
+		t.Error("a newer release isn't shown")
+	}
+	if b := get(h, "/api/status").Body.String(); !strings.Contains(b, `"latest":"v1.1.0"`) {
+		t.Error("the API doesn't name it:", b)
+	}
+}
 
 const testToken = "0123456789abcdef0123456789abcdef" // gitleaks:allow (test value)
 

@@ -1,0 +1,5 @@
+{
+  "images": [{ "name": "storage-monitor", "context": ".", "check": ["version"] }],
+  "manual_steps": ["deploy/k8s/base", "deploy/k8s/secrets.example.yaml", "host"],
+  "schema": []
+}

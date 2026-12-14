@@ -37,11 +37,16 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: storage-monitor
-          image: localhost:32000/storage-monitor:latest
+          image: ghcr.io/shane-lockhoof07/storage-monitor:latest
           imagePullPolicy: Always
           ports:
             - { name: http, containerPort: 8080 }
             - { name: ingest, containerPort: 8081 }
+          # STORAGE_UPDATER_URL and STORAGE_UPDATER_TOKEN, to be told about new
+          # releases (github.com/shane-lockhoof07/updater). Optional; needs
+          # egress to it, and DNS, in an overlay.
+          envFrom:
+            - secretRef: { name: storage-updater, optional: true }
           env:
             # Served under /storage on a shared hostname; routes and asset
             # URLs carry the prefix, so the ingress needs no rewriting.

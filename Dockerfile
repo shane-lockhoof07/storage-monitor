@@ -10,7 +10,8 @@ WORKDIR /src
 COPY go.mod ./
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/storage-monitor ./cmd/storage-monitor
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/storage-monitor ./cmd/storage-monitor
 
 # Run: no shell, no package manager, non-root, nothing to write. The distroless
 # base carries time zone data, so TZ works.

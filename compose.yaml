@@ -1,11 +1,14 @@
 # Try the dashboard locally with made-up data:
-#   docker compose up --build      then open http://localhost:8080/
+#   docker compose up      then open http://localhost:8080/
+#
+# Runs the published image; add --build to build this checkout instead.
 #
 # For real data from this machine, drop DEMO, set INGEST_TOKEN (32+ chars),
 # publish 8081 too, and run the host collector against
 # http://localhost:8081/api/ingest (see README).
 services:
   storage-monitor:
+    image: ghcr.io/shane-lockhoof07/storage-monitor:${STORAGE_VERSION:-latest}
     build: .
     environment:
       DEMO: "1"

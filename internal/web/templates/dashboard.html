@@ -258,8 +258,19 @@
 
   {{ end }}
 
+  {{ with .Release }}{{ if .Latest }}
+  <details class="notice update">
+    <summary><strong>{{ .Latest }} is available</strong> (this is {{ .Version }})</summary>
+    {{ if .Command }}<p>On the server, run:</p>
+    <pre class="cmd">{{ .Command }}</pre>{{ end }}
+    <p><a href="{{ .Notes }}" target="_blank" rel="noreferrer">What changed</a> ·
+       <a href="{{ .Guide }}" target="_blank" rel="noreferrer">How to update</a></p>
+  </details>
+  {{ end }}{{ end }}
+
   <footer class="foot">
     Read-only view. Alerting is handled by <code>mdadm</code> and the weekly health report.
+    {{ with .Release.Version }}<br><a href="{{ $.Release.Notes }}" target="_blank" rel="noreferrer">{{ . }}</a>{{ end }}
   </footer>
 </main>
 

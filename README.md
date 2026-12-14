@@ -60,7 +60,7 @@ so if gathering stops, the page still goes stale.
 ## Try it
 
 ```bash
-docker compose up --build        # then open http://localhost:8080/
+docker compose up        # then open http://localhost:8080/
 ```
 
 That is demo mode (`DEMO=1`): made-up data, with a banner to switch between
@@ -68,7 +68,7 @@ the healthy, rebuilding, degraded, stale and waiting states.
 
 ## Deploy (k3s)
 
-On the node, with a local registry at `localhost:32000`:
+On the node:
 
 1. **The Secret.** Make a token and create `storage-monitor-secrets` as in
    `deploy/k8s/secrets.example.yaml`.
@@ -85,7 +85,8 @@ On the node, with a local registry at `localhost:32000`:
        patch: |
          - { op: replace, path: /spec/rules/0/host, value: nas.example.lan }
    ```
-3. **The app:** `deploy/k8s-update.sh --overlay my-overlay`
+3. **The app:** check out a release (`git checkout v1.0.0`), then
+   `deploy/k8s-update.sh --version v1.0.0 --overlay my-overlay`
 4. **The collector:** copy `host/collector.env.example`, set the URL and your
    mounts, then:
    ```bash
@@ -97,6 +98,30 @@ On the node, with a local registry at `localhost:32000`:
 
 The NetworkPolicy admits ingest only from `10.42.0.1`, the k3s node's address
 on the pod network. If your node differs, patch it in the overlay.
+
+## Update
+
+Each [release](https://github.com/shane-lockhoof07/storage-monitor/releases) comes as an image
+for PCs and ARM boards. The footer shows the version that runs.
+
+There is no sign-in, so there is no Update button. By hand:
+
+- Docker Compose: `git pull`, set `STORAGE_VERSION` in `.env` (or leave it out for the newest),
+  `docker compose pull && docker compose up -d`.
+- Kubernetes:
+  ```bash
+  git fetch --tags && git checkout v1.1.0
+  deploy/k8s-update.sh --version v1.1.0 --overlay path/to/overlay
+  ```
+  Without `--version` the script applies the manifests and keeps the version that runs. If the
+  release changed `host/`, run `host/install.sh` again as well.
+
+To be told about new releases, run an [app-updater](https://github.com/shane-lockhoof07/updater)
+in the cluster, list the Deployment `storage-monitor` with
+`no_backup`, and give this app Secret `storage-updater` with `STORAGE_UPDATER_URL` and
+`STORAGE_UPDATER_TOKEN`, plus egress to it in your overlay. Set `STORAGE_UPDATE_COMMAND` to your own
+command (`{version}` is filled in) and the notice shows it. The app only reads from the updater;
+a Role with only `get` on the Deployment keeps it that way.
 
 ## Endpoints
 
@@ -113,7 +138,8 @@ to **display**, not a reason to restart the pod.
 ## Configuration
 
 App (environment): `ADDR` (`:8080`), `INGEST_ADDR` (`:8081`), `INGEST_TOKEN`
-(32+ characters), `BASE_PATH`, `DEMO`, `TZ`.
+(32+ characters), `BASE_PATH`, `DEMO`, `TZ`, and `STORAGE_UPDATER_URL`,
+`STORAGE_UPDATER_TOKEN`, `STORAGE_UPDATE_COMMAND` (see [Update](#update)).
 
 Collector (`/etc/storage-monitor/collector.env`): `STORAGE_MONITOR_URL`,
 `MOUNTS` (`/=Boot, /mnt/vault=Vault, ...`), `MD_DEVICE` (default: the first
