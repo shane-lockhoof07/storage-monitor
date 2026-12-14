@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"storage-monitor/internal/demo"
+	"storage-monitor/internal/release"
 	"storage-monitor/internal/status"
 )
 
@@ -44,6 +45,8 @@ type Server struct {
 	// prefix is the base path the app is served under, normalised to either ""
 	// or a leading-slash path with no trailing slash (e.g. "/storage").
 	prefix string
+	// Release gives the version and whether there is a newer one.
+	Release func() release.Notice
 }
 
 // NewServer parses templates at construction so a malformed template fails at
@@ -104,6 +107,9 @@ func (s *Server) Routes() http.Handler {
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	page := BuildPage(s.source(r))
 	page.Prefix = s.prefix
+	if s.Release != nil {
+		page.Release = s.Release()
+	}
 	if s.demo {
 		page.Demo = true
 		page.Scenarios = demo.Scenarios
@@ -127,12 +133,16 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": snap.LoadError})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"status":          snap.Doc,
 		"age_seconds":     int(snap.Age.Seconds()),
 		"stale":           snap.Stale,
 		"schema_mismatch": snap.SchemaMismatch,
-	})
+	}
+	if s.Release != nil {
+		out["release"] = s.Release()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleHealthz reports only that the server is answering.

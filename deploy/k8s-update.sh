@@ -1,76 +1,94 @@
 #!/usr/bin/env bash
 #
-# Build, push and roll out storage-monitor on a single-node k3s cluster.
+# Apply storage-monitor's manifests on a single-node k3s cluster and run a
+# released version of it. Nothing is built here: the images come from ghcr.io.
 #
-# Runs ON the node: the image is built locally and pushed to a local
-# registry, then the manifests are rendered with kustomize and applied.
+#   deploy/k8s-update.sh --version v1.2.0         install or move to a release
+#   deploy/k8s-update.sh                          apply the manifests, keep the
+#                                                 version that runs now
+#   deploy/k8s-update.sh --overlay ../my/overlay  your hostname, storage and so on
 #
-#   deploy/k8s-update.sh                          base manifests (storage.example.com)
-#   deploy/k8s-update.sh --overlay ../my/overlay  your hostname and IPs
-#   deploy/k8s-update.sh --skip-build             apply manifests and restart only
-#   deploy/k8s-update.sh --rebuild                build without the Docker cache
+# Check out the same version of this repo first (git checkout v1.2.0), so that
+# the manifests fit.
 #
-# First time? Create the Secret (deploy/k8s/secrets.example.yaml) and install
-# the host collector (host/install.sh).
+# First time? Create the Secret: deploy/k8s/secrets.example.yaml.
 #
 set -euo pipefail
 
-GREEN='\033[0;32m'; BLUE='\033[0;34m'; RED='\033[0;31m'; NC='\033[0m'
-info() { echo -e "${BLUE}$*${NC}"; }
-ok()   { echo -e "${GREEN}$*${NC}"; }
-err()  { echo -e "${RED}$*${NC}" >&2; }
-
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NS="storage-monitor"
+SECRETS=(storage-monitor-secrets)
+REGISTRY="ghcr.io/shane-lockhoof07"
+IMAGES=(storage-monitor) # all at the same version
+DEPLOYMENTS=(storage-monitor)
+RELEASES="https://github.com/shane-lockhoof07/storage-monitor/releases"
 OVERLAY="$REPO/deploy/k8s/base"
-REGISTRY="localhost:32000"
-REBUILD=false
-SKIP_BUILD=false
+VERSION=""
 
-# k3s keeps its kubeconfig root-readable only.
-KUBECTL="kubectl"
-[[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+KUBECTL="${KUBECTL:-}"
+if [[ -z "$KUBECTL" ]]; then
+    KUBECTL="kubectl"
+    [[ -r /etc/rancher/k3s/k3s.yaml ]] || KUBECTL="sudo kubectl"
+fi
 
-usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --overlay) OVERLAY="$(cd "$2" && pwd)"; shift 2 ;;
-        --registry) REGISTRY="$2"; shift 2 ;;
-        --rebuild) REBUILD=true; shift ;;
-        --skip-build) SKIP_BUILD=true; shift ;;
+        --version) VERSION="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
-        *) err "Unknown argument: $1"; usage; exit 1 ;;
+        *) echo "Unknown argument: $1" >&2; usage; exit 1 ;;
     esac
 done
+[[ -z "$VERSION" || "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] ||
+    { echo "--version is like v1.2.0" >&2; exit 1; }
 
-if ! $KUBECTL get secret storage-monitor-secrets -n "$NS" >/dev/null 2>&1; then
-    err "Secret storage-monitor-secrets is missing in namespace $NS."
-    err "Create it first: deploy/k8s/secrets.example.yaml"
+for s in "${SECRETS[@]}"; do
+    if ! $KUBECTL get secret "$s" -n "$NS" >/dev/null 2>&1; then
+        echo "Secret $s is missing in namespace $NS: see deploy/k8s/secrets.example.yaml" >&2
+        exit 1
+    fi
+done
+
+# What runs now, with its digest if it has one (an Update button puts it there).
+running="$($KUBECTL get deployments,cronjobs -n "$NS" \
+    -o 'jsonpath={range .items[*]}{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}{range .spec.template.spec.initContainers[*]}{.image}{"\n"}{end}{range .spec.jobTemplate.spec.template.spec.containers[*]}{.image}{"\n"}{end}{end}' |
+    { grep -F "$REGISTRY/" || true; } | sort -u)"
+if [[ -z "$VERSION" ]]; then
+    VERSION="$(sed -n 's/^[^@]*:\(v[^@]*\).*/\1/p' <<<"$running" | sort -u)"
+    if [[ -z "$VERSION" ]]; then
+        echo "No released version runs here yet: pass --version." >&2
+        echo "Releases: $RELEASES" >&2
+        exit 1
+    elif [[ "$VERSION" == *$'\n'* ]]; then
+        echo "Different versions run here ($(tr '\n' ' ' <<<"$VERSION")): pass --version." >&2
+        exit 1
+    fi
+fi
+
+echo "Applying $OVERLAY with $VERSION"
+manifests="$($KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY")"
+same=true
+for name in "${IMAGES[@]}"; do
+    image="$REGISTRY/$name:$VERSION"
+    now="$(grep -E "^$image(@|\$)" <<<"$running" | tail -n 1 || true)"
+    if [[ -n "$now" ]]; then image="$now"; else same=false; fi
+    manifests="${manifests//"$REGISTRY/$name:latest"/$image}"
+done
+# Every one of them, or the containers would run different versions.
+left="$(grep -F "image: $REGISTRY/" <<<"$manifests" | grep -vE ":$VERSION(@sha256:[0-9a-f]+)?\$" || true)"
+if [[ -n "$left" ]]; then
+    echo "The manifests name another version; leave the images at :latest there:" >&2
+    echo "$left" >&2
     exit 1
 fi
-
-if ! $SKIP_BUILD; then
-    IMAGE="$REGISTRY/storage-monitor:latest"
-    args=()
-    $REBUILD && args+=(--no-cache)
-    info "Building $IMAGE"
-    # Stamp the commit, so a running pod can be traced back to it.
-    docker build "${args[@]+"${args[@]}"}" \
-        --label "org.opencontainers.image.revision=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
-        -t "$IMAGE" "$REPO"
-    docker push "$IMAGE"
-fi
-
-# An overlay usually lives outside this repo (it holds your hostnames), so
-# kustomize must be allowed to load the base from here.
-info "Applying $OVERLAY"
-$KUBECTL kustomize --load-restrictor=LoadRestrictionsNone "$OVERLAY" | $KUBECTL apply -f -
-
-# The tag is always :latest, so the manifests do not change between builds:
-# a restart is what makes the pod pull the new image.
-info "Restarting"
-$KUBECTL rollout restart deployment/storage-monitor -n "$NS"
-$KUBECTL rollout status deployment/storage-monitor -n "$NS" --timeout=180s
-
-ok "Deployed."
+$KUBECTL apply -f - <<<"$manifests"
+for d in "${DEPLOYMENTS[@]}"; do
+    # The same image doesn't restart by itself, but a Secret may have changed.
+    [[ "$same" == false ]] || $KUBECTL rollout restart "deployment/$d" -n "$NS"
+done
+for d in "${DEPLOYMENTS[@]}"; do
+    $KUBECTL rollout status "deployment/$d" -n "$NS" --timeout=300s
+done
+echo "Deployed $VERSION"

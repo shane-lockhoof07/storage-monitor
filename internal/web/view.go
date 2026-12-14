@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"storage-monitor/internal/release"
 	"storage-monitor/internal/status"
 )
 
@@ -50,6 +51,9 @@ type Page struct {
 	Demo      bool
 	Scenario  string
 	Scenarios []string
+
+	// Release is the version that runs, and a newer one if there is.
+	Release release.Notice
 
 	Hostname   string
 	Generated  string
