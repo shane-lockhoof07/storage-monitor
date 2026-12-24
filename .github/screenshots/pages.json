@@ -1,0 +1,16 @@
+{
+  "_comment": "Pages the screenshot workflow can take. A page is taken when its 'view', anything the view imports, or one of its 'files' (a path, or a folder ending in /) changed. 'click' presses the button, tab or link with that exact text first, or each in a list in turn; 'css=...' for anything else. 'wide' adds a 1280px shot. 'default' is used when a 'global' file, which every page uses, changed.",
+  "default": ["healthy", "degraded", "rebuilding"],
+  "max": 3,
+  "global": [
+    "internal/web/static/",
+    "internal/web/templates/",
+    "internal/web/view.go",
+    "internal/demo/demo.go"
+  ],
+  "pages": [
+    {"name": "healthy", "route": "/?scenario=healthy", "wide": true},
+    {"name": "degraded", "route": "/?scenario=degraded", "wide": true},
+    {"name": "rebuilding", "route": "/?scenario=rebuilding", "wide": true}
+  ]
+}
