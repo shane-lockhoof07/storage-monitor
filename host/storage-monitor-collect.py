@@ -295,12 +295,18 @@ def collect_raid(md, devices):
 
 # --- SMART -----------------------------------------------------------------------
 
-def smart_for(disk):
+SMART_TYPES = ("sat", "sntjmicron", "usbjmicron", "auto")
+_smart_type = {}  # (disk, serial) -> the type that gave health data last time
+
+
+def smart_for(disk, serial=""):
     """SMART for one disk. USB bridges need an explicit device type; try the
-    usual ones and keep the first that gives real health data."""
+    usual ones and keep the first that gives real health data. The one that
+    worked last time goes first, which saves up to three runs per disk."""
     result = {"device": f"/dev/{disk}", "error": None}
     data, partial = None, None
-    for dtype in ("sat", "sntjmicron", "usbjmicron", "auto"):
+    known = _smart_type.get((disk, serial))
+    for dtype in sorted(SMART_TYPES, key=lambda t: t != known):
         ok, raw, err = run([SMARTCTL, "-j", "-d", dtype, "-a", f"/dev/{disk}"], timeout=90)
         if not ok or not raw.strip():
             result["error"] = err
@@ -317,6 +323,7 @@ def smart_for(disk):
         # fall back to the partial answer only if nothing better turns up.
         if parsed.get("smart_status") is not None:
             data, result["device_type"], result["error"] = parsed, dtype, None
+            _smart_type[disk, serial] = dtype
             break
         if partial is None:
             partial = (parsed, dtype)
@@ -563,7 +570,7 @@ def gather(mounts, md):
         boot = root_disk()
         doc["drives"] = []
         for disk in sorted(members | set(devices)):
-            s = smart_for(disk)
+            s = smart_for(disk, devices.get(disk, {}).get("serial", ""))
             s["in_raid"] = disk in members
             s["boot_device"] = disk == boot
             doc["drives"].append(s)

@@ -158,6 +158,27 @@ class Collect(unittest.TestCase):
         self.assertEqual((r["status"], r["protected"], r["healthy"]), ("syncing", False, True))
         self.assertEqual(r["resync"]["percent"], 50.0)
 
+    def test_smart_type_is_remembered(self):
+        tried = []
+        works = {"sda": "auto"}  # disk -> the type that answers
+
+        def run(cmd, timeout=60):
+            dtype, disk = cmd[3], cmd[5].removeprefix("/dev/")
+            tried.append(dtype)
+            return True, json.dumps(SMART_OK if works.get(disk) == dtype else {"smartctl": {}}), None
+
+        self.m.run = run
+        self.assertEqual(self.m.smart_for("sda", "A")["device_type"], "auto")
+        self.assertEqual(tried, ["sat", "sntjmicron", "usbjmicron", "auto"])
+        tried.clear()
+        self.assertEqual(self.m.smart_for("sda", "A")["health"], "ok")
+        self.assertEqual(tried, ["auto"])
+        # Another enclosure: the old type no longer answers, the rest is tried.
+        works["sda"] = "sat"
+        tried.clear()
+        self.assertEqual(self.m.smart_for("sda", "A")["device_type"], "sat")
+        self.assertEqual(tried, ["auto", "sat"])
+
     def test_failing_drive(self):
         bad = json.loads(json.dumps(SMART_OK))
         bad["ata_smart_attributes"]["table"][0]["raw"]["value"] = 8
