@@ -1,11 +1,14 @@
 package web
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -45,6 +48,8 @@ type Server struct {
 	// prefix is the base path the app is served under, normalised to either ""
 	// or a leading-slash path with no trailing slash (e.g. "/storage").
 	prefix string
+	// assets is a hash of the static files, part of their URLs.
+	assets string
 	// Release gives the version and whether there is a newer one.
 	Release func() release.Notice
 }
@@ -68,7 +73,26 @@ func NewServer(src Source, logger *slog.Logger, prefix string, demoMode bool) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Server{source: src, tmpl: tmpl, log: logger, demo: demoMode, prefix: normalizePrefix(prefix)}, nil
+	version, err := assetVersion()
+	if err != nil {
+		return nil, err
+	}
+	return &Server{source: src, tmpl: tmpl, log: logger, demo: demoMode, prefix: normalizePrefix(prefix), assets: version}, nil
+}
+
+// assetVersion hashes the static files, so their URLs change when they do.
+func assetVersion() (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(assets, "static", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := assets.ReadFile(path)
+		h.Write([]byte(path))
+		h.Write(b)
+		return err
+	})
+	return hex.EncodeToString(h.Sum(nil))[:12], err
 }
 
 // normalizePrefix turns user input ("storage", "/storage/", "") into either ""
@@ -91,7 +115,7 @@ func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
 	p := s.prefix
 
-	mux.Handle("GET "+p+"/static/", http.StripPrefix(p, http.FileServer(http.FS(assets))))
+	mux.Handle("GET "+p+"/static/", http.StripPrefix(p, s.cacheAssets(http.FileServer(http.FS(assets)))))
 	mux.HandleFunc("GET "+p+"/{$}", s.handleDashboard)
 	mux.HandleFunc("GET "+p+"/api/status", s.handleAPIStatus)
 	mux.HandleFunc("GET "+p+"/healthz", handleHealthz)
@@ -104,9 +128,22 @@ func (s *Server) Routes() http.Handler {
 	return s.withLogging(withSecurityHeaders(mux))
 }
 
+// cacheAssets lets browsers keep a static file for good if the URL names the
+// version this build has. An open page reloads every minute, and need not fetch
+// these again. Any other version (two builds during a rollout) is not kept.
+func (s *Server) cacheAssets(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") == s.assets {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	page := BuildPage(s.source(r))
 	page.Prefix = s.prefix
+	page.Assets = s.assets
 	if s.Release != nil {
 		page.Release = s.Release()
 	}
@@ -212,7 +249,8 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		// Always revalidate: a cached page showing a healthy array after one
-		// has failed is exactly what this app exists to prevent.
+		// has failed is exactly what this app exists to prevent. Only static
+		// files are kept; see cacheAssets.
 		h.Set("Cache-Control", "no-store")
 		next.ServeHTTP(w, r)
 	})

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ if or (eq .Overall.String "warn") (eq .Overall.String "critical") }}[{{ .OverallText }}] {{ end }}Storage Monitor</title>
-<link rel="stylesheet" href="{{ .Prefix }}/static/style.css">
-<link rel="icon" type="image/svg+xml" href="{{ .Prefix }}/static/favicon.svg">
-<link rel="apple-touch-icon" sizes="180x180" href="{{ .Prefix }}/static/apple-touch-icon.png">
+<link rel="stylesheet" href="{{ .Prefix }}/static/style.css?v={{ .Assets }}">
+<link rel="icon" type="image/svg+xml" href="{{ .Prefix }}/static/favicon.svg?v={{ .Assets }}">
+<link rel="apple-touch-icon" sizes="180x180" href="{{ .Prefix }}/static/apple-touch-icon.png?v={{ .Assets }}">
 </head>
 <body>
 
@@ -274,6 +274,6 @@
   </footer>
 </main>
 
-<script src="{{ .Prefix }}/static/app.js"></script>
+<script src="{{ .Prefix }}/static/app.js?v={{ .Assets }}"></script>
 </body>
 </html>
