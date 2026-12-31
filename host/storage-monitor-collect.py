@@ -54,7 +54,8 @@ PROC = "/proc"
 FAILURE_ATTRS = {5: "reallocated_sectors", 197: "pending_sectors", 198: "offline_uncorrectable"}
 LINK_ATTRS = {199: "crc_errors"}
 
-USB_EVENT = re.compile(r"uas_eh|reset SuperSpeed|USB disconnect", re.I)
+# In lower case: count_lines compares them with lower-cased lines.
+USB_EVENTS = (b"uas_eh", b"reset superspeed", b"usb disconnect")
 
 
 def run(cmd, timeout=60):
@@ -74,6 +75,37 @@ def run(cmd, timeout=60):
         return False, "", f"timeout after {timeout}s"
     except Exception as e:  # noqa: BLE001 - the collector must never die
         return False, "", str(e)
+
+
+def count_lines(cmd, words, timeout):
+    """How many lines of a command's output hold one of the words, in any case,
+    or None if it can't tell. Reads as it goes: a week of kernel log can be
+    larger than the memory this service may use."""
+    timed_out = threading.Event()
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            def expire():
+                timed_out.set()
+                p.kill()
+
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+            count, output = 0, False
+            try:
+                while lines := p.stdout.readlines(65536):
+                    # Hits are rare, so look at the whole block first.
+                    block = b"".join(lines).lower()
+                    output = output or bool(block.strip())
+                    if any(w in block for w in words):
+                        count += sum(any(w in line.lower() for w in words) for line in lines)
+                p.wait()
+            finally:
+                timer.cancel()
+    except Exception:  # noqa: BLE001 - the collector must never die
+        return None
+    if timed_out.is_set() or (p.returncode != 0 and not output):
+        return None
+    return count
 
 
 def read_file(path, default=None):
@@ -114,8 +146,8 @@ def find_md(name=""):
 # --- Block devices -----------------------------------------------------------
 
 def block_devices():
-    """Map disk name -> {serial, size}, skipping virtual devices (zram, loop,
-    dm-, md), which report as disks but have no SMART data."""
+    """Map disk name -> {serial, size, parts}, skipping virtual devices (zram,
+    loop, dm-, md), which report as disks but have no SMART data."""
     out = {}
     ok, raw, err = run([LSBLK, "-J", "-o", "NAME,SERIAL,SIZE,TYPE"])
     if not ok:
@@ -125,24 +157,30 @@ def block_devices():
             name = dev.get("name", "")
             if dev.get("type") != "disk" or re.match(r"^(zram|loop|ram|dm-|md)\d*$", name):
                 continue
-            out[name] = {"serial": dev.get("serial") or "", "size": dev.get("size") or ""}
+            out[name] = {"serial": dev.get("serial") or "", "size": dev.get("size") or "",
+                         "parts": {c.get("name") for c in dev.get("children") or [] if c.get("type") == "part"}}
     except (ValueError, KeyError, AttributeError) as e:
         return out, f"parse lsblk: {e}"
     return out, None
 
 
-def parent_disk(dev):
+def parent_disk(dev, devices=None):
+    """The disk a partition is on: from block_devices' answer if it is there,
+    else by asking lsblk again."""
+    for disk, d in (devices or {}).items():
+        if os.path.basename(dev) in d["parts"]:
+            return disk
     ok, raw, _ = run([LSBLK, "-no", "PKNAME", dev])
     return raw.strip().splitlines()[0].strip() if ok and raw.strip() else ""
 
 
-def raid_member_disks(md):
+def raid_member_disks(md, devices):
     """Member disks of the array, via sysfs slaves (partitions) and their
     parent disk, never by device letter."""
     slaves = f"{SYS}/block/{md}/slaves"
     if not md or not os.path.isdir(slaves):
         return set()
-    return {d for d in (parent_disk(f"/dev/{p}") for p in os.listdir(slaves)) if d}
+    return {d for d in (parent_disk(f"/dev/{p}", devices) for p in os.listdir(slaves)) if d}
 
 
 def root_disk():
@@ -256,19 +294,25 @@ def collect_raid(md, devices):
     else:
         raid.update(parse_mdadm_detail(raw))
         for m in raid["members"]:
-            m["disk"] = parent_disk(m["device"])
+            m["disk"] = parent_disk(m["device"], devices)
             m["serial"] = devices.get(m["disk"], {}).get("serial", "")
     return raid_status(raid)
 
 
 # --- SMART -----------------------------------------------------------------------
 
-def smart_for(disk):
+SMART_TYPES = ("sat", "sntjmicron", "usbjmicron", "auto")
+_smart_type = {}  # (disk, serial) -> the type that gave health data last time
+
+
+def smart_for(disk, serial=""):
     """SMART for one disk. USB bridges need an explicit device type; try the
-    usual ones and keep the first that gives real health data."""
+    usual ones and keep the first that gives real health data. The one that
+    worked last time goes first, which saves up to three runs per disk."""
     result = {"device": f"/dev/{disk}", "error": None}
     data, partial = None, None
-    for dtype in ("sat", "sntjmicron", "usbjmicron", "auto"):
+    known = _smart_type.get((disk, serial))
+    for dtype in sorted(SMART_TYPES, key=lambda t: t != known):
         ok, raw, err = run([SMARTCTL, "-j", "-d", dtype, "-a", f"/dev/{disk}"], timeout=90)
         if not ok or not raw.strip():
             result["error"] = err
@@ -285,6 +329,7 @@ def smart_for(disk):
         # fall back to the partial answer only if nothing better turns up.
         if parsed.get("smart_status") is not None:
             data, result["device_type"], result["error"] = parsed, dtype, None
+            _smart_type[disk, serial] = dtype
             break
         if partial is None:
             partial = (parsed, dtype)
@@ -489,8 +534,8 @@ def collect_system():
         s.update(throttled_hex=None, throttled=None, throttle_flags=[])
 
     # USB resets and disconnects: an early sign of power or bridge trouble.
-    ok, raw, err = run([JOURNALCTL, "--since", "7 days ago", "-k", "--no-pager", "-o", "cat"], timeout=120)
-    s["usb_events_7d"] = sum(1 for line in raw.splitlines() if USB_EVENT.search(line)) if ok else None
+    s["usb_events_7d"] = count_lines(
+        [JOURNALCTL, "--since", "7 days ago", "-k", "--no-pager", "-o", "cat"], USB_EVENTS, timeout=120)
     s["journal_persistent"] = os.path.isdir("/var/log/journal")
 
     up = read_file(f"{PROC}/uptime", "")
@@ -527,11 +572,11 @@ def gather(mounts, md):
         if doc["raid"].get("error"):
             doc["errors"].append(f"raid: {doc['raid']['error']}")
 
-        members = raid_member_disks(md)
+        members = raid_member_disks(md, devices)
         boot = root_disk()
         doc["drives"] = []
         for disk in sorted(members | set(devices)):
-            s = smart_for(disk)
+            s = smart_for(disk, devices.get(disk, {}).get("serial", ""))
             s["in_raid"] = disk in members
             s["boot_device"] = disk == boot
             doc["drives"].append(s)

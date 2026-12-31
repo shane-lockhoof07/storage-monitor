@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -133,7 +134,7 @@ func TestDashboardFlow(t *testing.T) {
 	post(IngestHandler(st, testToken, quiet), "Bearer "+testToken, "application/json", doc(time.Now()))
 	w := get(h, "/storage/")
 	page := w.Body.String()
-	for _, want := range []string{"All systems healthy", "Safe place", "RAID 1 array", "/dev/md0", "testhost", `href="/storage/static/style.css"`} {
+	for _, want := range []string{"All systems healthy", "Safe place", "RAID 1 array", "/dev/md0", "testhost", `href="/storage/static/style.css?v=`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("page lacks %q", want)
 		}
@@ -158,6 +159,30 @@ func TestDashboardFlow(t *testing.T) {
 	}
 	if w := get(h, "/"); w.Code != 302 || w.Header().Get("Location") != "/storage/" {
 		t.Errorf("root redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+}
+
+func TestStaticCaching(t *testing.T) {
+	srv, err := NewServer(DemoSource(), quiet, "/storage", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Routes()
+	urls := regexp.MustCompile(`(?:href|src)="(/storage/static/[^"]+)"`).FindAllStringSubmatch(get(h, "/storage/").Body.String(), -1)
+	if len(urls) != 4 {
+		t.Fatalf("%d static files on the page, want 4", len(urls))
+	}
+	for _, u := range urls {
+		if w := get(h, u[1]); w.Code != 200 || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("%s: %d, Cache-Control %q", u[1], w.Code, w.Header().Get("Cache-Control"))
+		}
+	}
+	// Everything else must be fetched again each time.
+	for _, path := range []string{"/storage/", "/storage/api/status", "/storage/static/style.css",
+		"/storage/static/style.css?v=other", "/storage/static/gone.css?v=" + srv.assets} {
+		if cc := get(h, path).Header().Get("Cache-Control"); strings.Contains(cc, "max-age") {
+			t.Errorf("%s: Cache-Control %q", path, cc)
+		}
 	}
 }
 

@@ -47,6 +47,8 @@ type Page struct {
 	// Prefix is the base path the app is served under ("" or "/storage"); the
 	// template prepends it to asset URLs.
 	Prefix string
+	// Assets is the version of the static files, part of their URLs.
+	Assets string
 	// Demo mode: a banner with links to each made-up scenario.
 	Demo      bool
 	Scenario  string

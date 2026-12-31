@@ -6,8 +6,10 @@ import http.server
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -140,6 +142,22 @@ class Collect(unittest.TestCase):
         self.assertIsNone(doc.get("fatal_error"))
         json.dumps(doc)  # must serialize
 
+    def test_partitions_need_no_more_lsblk_runs(self):
+        want = self.m.gather([], "md0")  # the fake lsblk lists no partitions
+        path = Path(self.fake.tmp.name) / "lsblk.json"
+        lsblk = json.loads(path.read_text())
+        for d in lsblk["blockdevices"][:2]:
+            d["children"] = [{"name": d["name"] + "1", "type": "part",
+                              "children": [{"name": "md0", "type": "raid1"}]}]
+        path.write_text(json.dumps(lsblk))
+        calls, run = [], self.m.run
+        self.m.run = lambda cmd, timeout=60: calls.append(cmd) or run(cmd, timeout)
+        got = self.m.gather([], "md0")
+        self.assertEqual(got["raid"]["members"], want["raid"]["members"])
+        self.assertEqual([d["in_raid"] for d in got["drives"]], [True, True])
+        # The list, and the disk behind "/".
+        self.assertEqual(len([c for c in calls if c[0] == self.m.LSBLK]), 2)
+
     def test_degraded_and_resync(self):
         self.fake.close()
         self.fake = Fake(self.m, mdadm=MDADM_DEGRADED)
@@ -155,6 +173,27 @@ class Collect(unittest.TestCase):
         r = self.m.gather([], "md0")["raid"]
         self.assertEqual((r["status"], r["protected"], r["healthy"]), ("syncing", False, True))
         self.assertEqual(r["resync"]["percent"], 50.0)
+
+    def test_smart_type_is_remembered(self):
+        tried = []
+        works = {"sda": "auto"}  # disk -> the type that answers
+
+        def run(cmd, timeout=60):
+            dtype, disk = cmd[3], cmd[5].removeprefix("/dev/")
+            tried.append(dtype)
+            return True, json.dumps(SMART_OK if works.get(disk) == dtype else {"smartctl": {}}), None
+
+        self.m.run = run
+        self.assertEqual(self.m.smart_for("sda", "A")["device_type"], "auto")
+        self.assertEqual(tried, ["sat", "sntjmicron", "usbjmicron", "auto"])
+        tried.clear()
+        self.assertEqual(self.m.smart_for("sda", "A")["health"], "ok")
+        self.assertEqual(tried, ["auto"])
+        # Another enclosure: the old type no longer answers, the rest is tried.
+        works["sda"] = "sat"
+        tried.clear()
+        self.assertEqual(self.m.smart_for("sda", "A")["device_type"], "sat")
+        self.assertEqual(tried, ["auto", "sat"])
 
     def test_failing_drive(self):
         bad = json.loads(json.dumps(SMART_OK))
@@ -178,6 +217,38 @@ class Collect(unittest.TestCase):
         doc = self.m.gather([], "md0")
         self.assertIn("division by zero", doc["fatal_error"])
         self.assertGreater(doc["generated_at"], 0)
+
+
+class CountLines(unittest.TestCase):
+    def count(self, code, timeout=30):
+        m = load()
+        return m.count_lines([sys.executable, "-c", code], m.USB_EVENTS, timeout)
+
+    def test_counts_each_line_once_in_any_case(self):
+        log = ("usb 2-1: reset SuperSpeed USB device\\nveth0: entered promiscuous mode\\n"
+               "sd 0:0:0:0: UAS_EH_abort_handler reset superspeed\\nbad \\xff byte\\n"
+               "usb 2-2: usb Disconnect, device number 3")
+        self.assertEqual(self.count(f"import sys; sys.stdout.buffer.write(b'{log}')"), 3)
+
+    def test_no_match_is_zero_and_failure_is_none(self):
+        self.assertEqual(self.count("print('quiet')"), 0)
+        self.assertEqual(self.count("pass"), 0)
+        self.assertEqual(self.count("print('USB disconnect', flush=True); raise SystemExit(1)"), 1)
+        self.assertIsNone(self.count("raise SystemExit(1)"))
+        self.assertIsNone(load().count_lines(["/nonexistent"], (b"x",), 5))
+
+    def test_timeout_is_none(self):
+        self.assertIsNone(self.count("import time; print('USB disconnect', flush=True); time.sleep(60)", timeout=1))
+
+    def test_a_long_log_is_not_kept_in_memory(self):
+        code = "for i in range(200000): print('veth%08x: entered promiscuous mode and some more text' % i)"
+        tracemalloc.start()
+        try:
+            self.assertEqual(self.count(code + "\nprint('USB disconnect')"), 1)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 2 << 20)  # the output is about 11 MB
 
 
 class Post(unittest.TestCase):
