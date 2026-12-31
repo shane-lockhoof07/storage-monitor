@@ -146,8 +146,8 @@ def find_md(name=""):
 # --- Block devices -----------------------------------------------------------
 
 def block_devices():
-    """Map disk name -> {serial, size}, skipping virtual devices (zram, loop,
-    dm-, md), which report as disks but have no SMART data."""
+    """Map disk name -> {serial, size, parts}, skipping virtual devices (zram,
+    loop, dm-, md), which report as disks but have no SMART data."""
     out = {}
     ok, raw, err = run([LSBLK, "-J", "-o", "NAME,SERIAL,SIZE,TYPE"])
     if not ok:
@@ -157,24 +157,30 @@ def block_devices():
             name = dev.get("name", "")
             if dev.get("type") != "disk" or re.match(r"^(zram|loop|ram|dm-|md)\d*$", name):
                 continue
-            out[name] = {"serial": dev.get("serial") or "", "size": dev.get("size") or ""}
+            out[name] = {"serial": dev.get("serial") or "", "size": dev.get("size") or "",
+                         "parts": {c.get("name") for c in dev.get("children") or [] if c.get("type") == "part"}}
     except (ValueError, KeyError, AttributeError) as e:
         return out, f"parse lsblk: {e}"
     return out, None
 
 
-def parent_disk(dev):
+def parent_disk(dev, devices=None):
+    """The disk a partition is on: from block_devices' answer if it is there,
+    else by asking lsblk again."""
+    for disk, d in (devices or {}).items():
+        if os.path.basename(dev) in d["parts"]:
+            return disk
     ok, raw, _ = run([LSBLK, "-no", "PKNAME", dev])
     return raw.strip().splitlines()[0].strip() if ok and raw.strip() else ""
 
 
-def raid_member_disks(md):
+def raid_member_disks(md, devices):
     """Member disks of the array, via sysfs slaves (partitions) and their
     parent disk, never by device letter."""
     slaves = f"{SYS}/block/{md}/slaves"
     if not md or not os.path.isdir(slaves):
         return set()
-    return {d for d in (parent_disk(f"/dev/{p}") for p in os.listdir(slaves)) if d}
+    return {d for d in (parent_disk(f"/dev/{p}", devices) for p in os.listdir(slaves)) if d}
 
 
 def root_disk():
@@ -288,7 +294,7 @@ def collect_raid(md, devices):
     else:
         raid.update(parse_mdadm_detail(raw))
         for m in raid["members"]:
-            m["disk"] = parent_disk(m["device"])
+            m["disk"] = parent_disk(m["device"], devices)
             m["serial"] = devices.get(m["disk"], {}).get("serial", "")
     return raid_status(raid)
 
@@ -566,7 +572,7 @@ def gather(mounts, md):
         if doc["raid"].get("error"):
             doc["errors"].append(f"raid: {doc['raid']['error']}")
 
-        members = raid_member_disks(md)
+        members = raid_member_disks(md, devices)
         boot = root_disk()
         doc["drives"] = []
         for disk in sorted(members | set(devices)):

@@ -142,6 +142,22 @@ class Collect(unittest.TestCase):
         self.assertIsNone(doc.get("fatal_error"))
         json.dumps(doc)  # must serialize
 
+    def test_partitions_need_no_more_lsblk_runs(self):
+        want = self.m.gather([], "md0")  # the fake lsblk lists no partitions
+        path = Path(self.fake.tmp.name) / "lsblk.json"
+        lsblk = json.loads(path.read_text())
+        for d in lsblk["blockdevices"][:2]:
+            d["children"] = [{"name": d["name"] + "1", "type": "part",
+                              "children": [{"name": "md0", "type": "raid1"}]}]
+        path.write_text(json.dumps(lsblk))
+        calls, run = [], self.m.run
+        self.m.run = lambda cmd, timeout=60: calls.append(cmd) or run(cmd, timeout)
+        got = self.m.gather([], "md0")
+        self.assertEqual(got["raid"]["members"], want["raid"]["members"])
+        self.assertEqual([d["in_raid"] for d in got["drives"]], [True, True])
+        # The list, and the disk behind "/".
+        self.assertEqual(len([c for c in calls if c[0] == self.m.LSBLK]), 2)
+
     def test_degraded_and_resync(self):
         self.fake.close()
         self.fake = Fake(self.m, mdadm=MDADM_DEGRADED)
