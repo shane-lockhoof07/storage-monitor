@@ -54,7 +54,8 @@ PROC = "/proc"
 FAILURE_ATTRS = {5: "reallocated_sectors", 197: "pending_sectors", 198: "offline_uncorrectable"}
 LINK_ATTRS = {199: "crc_errors"}
 
-USB_EVENT = re.compile(r"uas_eh|reset SuperSpeed|USB disconnect", re.I)
+# In lower case: count_lines compares them with lower-cased lines.
+USB_EVENTS = (b"uas_eh", b"reset superspeed", b"usb disconnect")
 
 
 def run(cmd, timeout=60):
@@ -74,6 +75,37 @@ def run(cmd, timeout=60):
         return False, "", f"timeout after {timeout}s"
     except Exception as e:  # noqa: BLE001 - the collector must never die
         return False, "", str(e)
+
+
+def count_lines(cmd, words, timeout):
+    """How many lines of a command's output hold one of the words, in any case,
+    or None if it can't tell. Reads as it goes: a week of kernel log can be
+    larger than the memory this service may use."""
+    timed_out = threading.Event()
+    try:
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+            def expire():
+                timed_out.set()
+                p.kill()
+
+            timer = threading.Timer(timeout, expire)
+            timer.start()
+            count, output = 0, False
+            try:
+                while lines := p.stdout.readlines(65536):
+                    # Hits are rare, so look at the whole block first.
+                    block = b"".join(lines).lower()
+                    output = output or bool(block.strip())
+                    if any(w in block for w in words):
+                        count += sum(any(w in line.lower() for w in words) for line in lines)
+                p.wait()
+            finally:
+                timer.cancel()
+    except Exception:  # noqa: BLE001 - the collector must never die
+        return None
+    if timed_out.is_set() or (p.returncode != 0 and not output):
+        return None
+    return count
 
 
 def read_file(path, default=None):
@@ -489,8 +521,8 @@ def collect_system():
         s.update(throttled_hex=None, throttled=None, throttle_flags=[])
 
     # USB resets and disconnects: an early sign of power or bridge trouble.
-    ok, raw, err = run([JOURNALCTL, "--since", "7 days ago", "-k", "--no-pager", "-o", "cat"], timeout=120)
-    s["usb_events_7d"] = sum(1 for line in raw.splitlines() if USB_EVENT.search(line)) if ok else None
+    s["usb_events_7d"] = count_lines(
+        [JOURNALCTL, "--since", "7 days ago", "-k", "--no-pager", "-o", "cat"], USB_EVENTS, timeout=120)
     s["journal_persistent"] = os.path.isdir("/var/log/journal")
 
     up = read_file(f"{PROC}/uptime", "")

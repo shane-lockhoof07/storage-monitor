@@ -6,8 +6,10 @@ import http.server
 import importlib.util
 import json
 import os
+import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 from pathlib import Path
 
@@ -178,6 +180,38 @@ class Collect(unittest.TestCase):
         doc = self.m.gather([], "md0")
         self.assertIn("division by zero", doc["fatal_error"])
         self.assertGreater(doc["generated_at"], 0)
+
+
+class CountLines(unittest.TestCase):
+    def count(self, code, timeout=30):
+        m = load()
+        return m.count_lines([sys.executable, "-c", code], m.USB_EVENTS, timeout)
+
+    def test_counts_each_line_once_in_any_case(self):
+        log = ("usb 2-1: reset SuperSpeed USB device\\nveth0: entered promiscuous mode\\n"
+               "sd 0:0:0:0: UAS_EH_abort_handler reset superspeed\\nbad \\xff byte\\n"
+               "usb 2-2: usb Disconnect, device number 3")
+        self.assertEqual(self.count(f"import sys; sys.stdout.buffer.write(b'{log}')"), 3)
+
+    def test_no_match_is_zero_and_failure_is_none(self):
+        self.assertEqual(self.count("print('quiet')"), 0)
+        self.assertEqual(self.count("pass"), 0)
+        self.assertEqual(self.count("print('USB disconnect', flush=True); raise SystemExit(1)"), 1)
+        self.assertIsNone(self.count("raise SystemExit(1)"))
+        self.assertIsNone(load().count_lines(["/nonexistent"], (b"x",), 5))
+
+    def test_timeout_is_none(self):
+        self.assertIsNone(self.count("import time; print('USB disconnect', flush=True); time.sleep(60)", timeout=1))
+
+    def test_a_long_log_is_not_kept_in_memory(self):
+        code = "for i in range(200000): print('veth%08x: entered promiscuous mode and some more text' % i)"
+        tracemalloc.start()
+        try:
+            self.assertEqual(self.count(code + "\nprint('USB disconnect')"), 1)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 2 << 20)  # the output is about 11 MB
 
 
 class Post(unittest.TestCase):
